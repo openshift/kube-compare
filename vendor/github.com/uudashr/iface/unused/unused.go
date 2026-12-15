@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"os"
 	"slices"
 	"strings"
@@ -22,7 +23,7 @@ func newAnalyzer() *analysis.Analyzer {
 
 	analyzer := &analysis.Analyzer{
 		Name:     "unused",
-		Doc:      "Detects interfaces which are not used anywhere in the same package where they are defined.",
+		Doc:      "Detects interfaces which are not used anywhere in the same package where they are defined. Exported interfaces are reported without a suggested fix, since they may be used by other packages.",
 		URL:      "https://pkg.go.dev/github.com/uudashr/iface/unused",
 		Requires: []*analysis.Analyzer{inspect.Analyzer},
 		Run:      r.run,
@@ -35,8 +36,9 @@ func newAnalyzer() *analysis.Analyzer {
 }
 
 type ifaceEntry struct {
-	ts   *ast.TypeSpec
-	decl *ast.GenDecl
+	ifaceName string
+	ts        *ast.TypeSpec
+	decl      *ast.GenDecl
 }
 
 type runner struct {
@@ -62,7 +64,7 @@ func (r *runner) run(pass *analysis.Pass) (any, error) {
 	inspect := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 
 	// Collect all interface type declarations
-	ifaces := make(map[string]ifaceEntry)
+	ifaces := make(map[*types.TypeName]ifaceEntry)
 
 	nodeFilter := []ast.Node{
 		(*ast.GenDecl)(nil),
@@ -105,14 +107,25 @@ func (r *runner) run(pass *analysis.Pass) (any, error) {
 				continue
 			}
 
-			ifaces[ts.Name.Name] = ifaceEntry{ts: ts, decl: decl}
+			obj := pass.TypesInfo.Defs[ts.Name]
+
+			typeName, ok := obj.(*types.TypeName)
+			if !ok {
+				continue
+			}
+
+			ifaces[typeName] = ifaceEntry{
+				ifaceName: ts.Name.Name,
+				ts:        ts,
+				decl:      decl,
+			}
 		}
 	})
 
 	if r.debug {
 		var ifaceNames []string
-		for name := range ifaces {
-			ifaceNames = append(ifaceNames, name)
+		for tn := range ifaces {
+			ifaceNames = append(ifaceNames, tn.Name())
 		}
 
 		fmt.Fprintln(os.Stderr, "Declared interfaces:", ifaceNames)
@@ -129,63 +142,75 @@ func (r *runner) run(pass *analysis.Pass) (any, error) {
 			return
 		}
 
-		entry, ok := ifaces[ident.Name]
+		obj := pass.TypesInfo.Uses[ident]
+
+		typeName, ok := obj.(*types.TypeName)
 		if !ok {
 			return
 		}
 
-		if entry.ts.Pos() == ident.Pos() {
+		entry, ok := ifaces[typeName]
+		if !ok {
 			return
 		}
 
-		delete(ifaces, ident.Name)
+		r.debugln(" used:", entry.ifaceName)
+
+		delete(ifaces, typeName)
 	})
 
 	if r.debug {
 		fmt.Fprintf(os.Stderr, "Package %s %s\n", pass.Pkg.Path(), pass.Pkg.Name())
 	}
 
-	for name, entry := range ifaces {
+	for typeName, entry := range ifaces {
 		ts := entry.ts
 		decl := entry.decl
 
-		var start, end token.Pos
-		if len(decl.Specs) == 1 {
-			start = decl.Pos()
-			if decl.Doc != nil {
-				start = decl.Doc.Pos()
-			}
+		msg := fmt.Sprintf("interface '%s' is declared but not used within the package", typeName.Name())
 
-			end = decl.End()
-		} else {
-			start = ts.Pos()
-			if ts.Doc != nil {
-				start = ts.Doc.Pos()
-			}
-
-			end = ts.End()
-		}
-
-		msg := fmt.Sprintf("interface '%s' is declared but not used within the package", name)
-		pass.Report(analysis.Diagnostic{
+		diag := analysis.Diagnostic{
 			Pos:     ts.Pos(),
 			Message: msg,
-			SuggestedFixes: []analysis.SuggestedFix{
-				{
-					Message: "Remove the unused interface declaration",
-					TextEdits: []analysis.TextEdit{
-						{
-							Pos:     start,
-							End:     end,
-							NewText: []byte{},
-						},
-					},
-				},
-			},
-		})
+		}
+
+		if fix := removalFix(decl, ts, typeName); fix != nil {
+			diag.SuggestedFixes = []analysis.SuggestedFix{*fix}
+		}
+
+		pass.Report(diag)
 	}
 
 	return nil, nil
+}
+
+func removalFix(decl *ast.GenDecl, ts *ast.TypeSpec, typeName *types.TypeName) *analysis.SuggestedFix {
+	if typeName.Exported() {
+		return nil
+	}
+
+	start, end := decl.Pos(), decl.End()
+	doc := decl.Doc
+
+	if len(decl.Specs) > 1 {
+		start, end = ts.Pos(), ts.End()
+		doc = ts.Doc
+	}
+
+	if doc != nil {
+		start = doc.Pos()
+	}
+
+	return &analysis.SuggestedFix{
+		Message: "Remove the unused interface declaration",
+		TextEdits: []analysis.TextEdit{
+			{
+				Pos:     start,
+				End:     end,
+				NewText: []byte{},
+			},
+		},
+	}
 }
 
 func (r *runner) debugln(a ...any) {

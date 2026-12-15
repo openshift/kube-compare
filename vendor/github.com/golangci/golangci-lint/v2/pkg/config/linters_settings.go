@@ -12,6 +12,9 @@ var defaultLintersSettings = LintersSettings{
 	Asasalint: AsasalintSettings{
 		UseBuiltinExclusions: true,
 	},
+	CanonicalHeader: CanonicalHeaderSettings{
+		UseDefaultExclusions: true,
+	},
 	Decorder: DecorderSettings{
 		DecOrder:                  []string{"type", "const", "var", "func"},
 		DisableDecNumCheck:        true,
@@ -85,7 +88,7 @@ var defaultLintersSettings = LintersSettings{
 		Period: true,
 	},
 	Gosec: GoSecSettings{
-		Concurrency: runtime.NumCPU(),
+		Concurrency: runtime.GOMAXPROCS(0),
 	},
 	Gosmopolitan: GosmopolitanSettings{
 		AllowTimeLocal:  false,
@@ -146,6 +149,7 @@ var defaultLintersSettings = LintersSettings{
 	},
 	Predeclared: PredeclaredSettings{
 		Qualified: false,
+		Mode:      []string{"shadow"},
 	},
 	Sloglint: SloglintSettings{
 		NoGlobal:       "",
@@ -252,6 +256,7 @@ type LintersSettings struct {
 	Asasalint                AsasalintSettings                `mapstructure:"asasalint"`
 	BiDiChk                  BiDiChkSettings                  `mapstructure:"bidichk"`
 	BodyClose                BodyCloseSettings                `mapstructure:"bodyclose"`
+	CanonicalHeader          CanonicalHeaderSettings          `mapstructure:"canonicalheader"`
 	CopyLoopVar              CopyLoopVarSettings              `mapstructure:"copyloopvar"`
 	Cyclop                   CyclopSettings                   `mapstructure:"cyclop"`
 	Decorder                 DecorderSettings                 `mapstructure:"decorder"`
@@ -376,6 +381,11 @@ type BodyCloseSettings struct {
 	CheckConsumption bool `mapstructure:"check-consumption"`
 }
 
+type CanonicalHeaderSettings struct {
+	Exclusions           []string `mapstructure:"exclusions"`
+	UseDefaultExclusions bool     `mapstructure:"use-default-exclusions"`
+}
+
 type CopyLoopVarSettings struct {
 	CheckAlias bool `mapstructure:"check-alias"`
 }
@@ -461,13 +471,25 @@ type ErrorLintAllowPair struct {
 
 type ExhaustiveSettings struct {
 	Check                      []string `mapstructure:"check"`
+	ExplicitExhaustive         bool     `mapstructure:"explicit-exhaustive"`
+	OnlyTypes                  []string `mapstructure:"only-types"`
+	IgnoreTypes                []string `mapstructure:"ignore-types"`
+	IgnoreConstants            []string `mapstructure:"ignore-constants"`
 	DefaultSignifiesExhaustive bool     `mapstructure:"default-signifies-exhaustive"`
-	IgnoreEnumMembers          string   `mapstructure:"ignore-enum-members"`
-	IgnoreEnumTypes            string   `mapstructure:"ignore-enum-types"`
-	PackageScopeOnly           bool     `mapstructure:"package-scope-only"`
-	ExplicitExhaustiveMap      bool     `mapstructure:"explicit-exhaustive-map"`
-	ExplicitExhaustiveSwitch   bool     `mapstructure:"explicit-exhaustive-switch"`
 	DefaultCaseRequired        bool     `mapstructure:"default-case-required"`
+	CaseNilRequired            bool     `mapstructure:"case-nil-required"`
+	PackageScopeOnly           bool     `mapstructure:"package-scope-only"`
+	OnlyIotaConstants          bool     `mapstructure:"only-iota-constants"`
+	DisregardConstantsBitwise  bool     `mapstructure:"disregard-constants-bitwise"`
+
+	// Deprecated: use IgnoreConstants instead.
+	IgnoreEnumMembers string `mapstructure:"ignore-enum-members"`
+	// Deprecated: use IgnoreTypes instead.
+	IgnoreEnumTypes string `mapstructure:"ignore-enum-types"`
+	// Deprecated: use ExplicitExhaustive instead.
+	ExplicitExhaustiveMap bool `mapstructure:"explicit-exhaustive-map"`
+	// Deprecated: use ExplicitExhaustive instead.
+	ExplicitExhaustiveSwitch bool `mapstructure:"explicit-exhaustive-switch"`
 }
 
 // Deprecated: use ExhaustructV5Settings instead.
@@ -481,14 +503,15 @@ type ExhaustructSettings struct {
 }
 
 type ExhaustructV5Settings struct {
-	EnforcePatterns        []string `mapstructure:"enforce-patterns"`
-	IgnorePatterns         []string `mapstructure:"ignore-patterns"`
-	OptionalPatterns       []string `mapstructure:"optional-patterns"`
-	AllowEmpty             bool     `mapstructure:"allow-empty"`
-	AllowEmptyPatterns     []string `mapstructure:"allow-empty-patterns"`
-	AllowEmptyReturns      bool     `mapstructure:"allow-empty-returns"`
-	AllowEmptyDeclarations bool     `mapstructure:"allow-empty-declarations"`
-	ExplicitMode           bool     `mapstructure:"explicit-mode"`
+	EnforcePatterns            []string `mapstructure:"enforce-patterns"`
+	IgnorePatterns             []string `mapstructure:"ignore-patterns"`
+	OptionalPatterns           []string `mapstructure:"optional-patterns"`
+	AllowEmpty                 bool     `mapstructure:"allow-empty"`
+	AllowEmptyPatterns         []string `mapstructure:"allow-empty-patterns"`
+	AllowEmptyReturns          bool     `mapstructure:"allow-empty-returns"`
+	AllowEmptyDeclarations     bool     `mapstructure:"allow-empty-declarations"`
+	AllowEmptyBlankAssignments bool     `mapstructure:"allow-empty-blank-assignments"`
+	ExplicitMode               bool     `mapstructure:"explicit-mode"`
 }
 
 type FatcontextSettings struct {
@@ -897,6 +920,7 @@ type PreallocSettings struct {
 type PredeclaredSettings struct {
 	Ignore    []string `mapstructure:"ignore"`
 	Qualified bool     `mapstructure:"qualified-name"`
+	Mode      []string `mapstructure:"mode"`
 }
 
 type PromlinterSettings struct {
