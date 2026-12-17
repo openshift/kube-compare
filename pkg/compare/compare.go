@@ -4,6 +4,7 @@ package compare
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -174,7 +175,12 @@ type Options struct {
 	generateConfig    string
 	generateOutputDir string
 
+	// TmpDir is a caller-owned temporary root used for container references.
+	// The caller must retain it until all reads from the returned fs.FS finish
+	// and remove it afterward.
 	TmpDir string
+
+	containerReferenceReader func(context.Context, string, string) (string, error)
 
 	diff *diff.DiffProgram
 	genericiooptions.IOStreams
@@ -333,7 +339,16 @@ func diffError(err error) exec.ExitError {
 }
 
 // GetRefFS returns the reference file system and an optional closer for it.
+// For container references TmpDir must remain available until the caller
+// finishes using the returned fs.FS.
 func (o *Options) GetRefFS() (fs.FS, io.Closer, error) {
+	return o.GetRefFSContext(context.Background())
+}
+
+// GetRefFSContext returns the reference file system and an optional closer for
+// it, and applies ctx to registry authentication, pulling, and extraction. The
+// caller owns TmpDir for the complete lifetime of a returned container fs.FS.
+func (o *Options) GetRefFSContext(ctx context.Context) (fs.FS, io.Closer, error) {
 	referenceDir := filepath.Dir(o.ReferenceConfig)
 	if isURL(o.ReferenceConfig) {
 		// filepath.Dir removes one / from http://
@@ -341,22 +356,19 @@ func (o *Options) GetRefFS() (fs.FS, io.Closer, error) {
 		return HTTPFS{baseURL: referenceDir, httpGet: httpgetImpl}, nil, nil
 	}
 	if isContainer(o.ReferenceConfig) {
-		// filepath.Dir removes one / from container://
-		referenceDir = strings.Replace(referenceDir, "/", "//", 1)
-		if o.TmpDir != "" {
-			if info, err := os.Stat(o.TmpDir); err == nil && info.IsDir() { // Does directory exist?
-				containerPath, err := getReferencesFromContainer(referenceDir, o.TmpDir)
-				if err != nil {
-					return nil, nil, err
-				}
-				root, err := os.OpenRoot(containerPath)
-				if err != nil {
-					return nil, nil, fmt.Errorf("failed to open root %s: %w", containerPath, err)
-				}
-				return root.FS(), root, nil
-			}
+		reader := o.containerReferenceReader
+		if reader == nil {
+			reader = getReferencesFromContainer
 		}
-		return nil, nil, fmt.Errorf("temporary directory could not be accessed, see logs for details")
+		containerPath, err := reader(ctx, o.ReferenceConfig, o.TmpDir)
+		if err != nil {
+			return nil, nil, err
+		}
+		root, err := os.OpenRoot(containerPath)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to open root %s: %w", containerPath, err)
+		}
+		return root.FS(), root, nil
 	}
 	rootPath, err := filepath.Abs(referenceDir)
 	if err != nil {
@@ -409,7 +421,7 @@ func (o *Options) Complete(f kcmdutil.Factory, cmd *cobra.Command, args []string
 		return errors.New(refFileNotExistsError)
 	}
 
-	cfs, refFSCloser, err := o.GetRefFS()
+	cfs, refFSCloser, err := o.GetRefFSContext(cmd.Context())
 	if err != nil {
 		return err
 	}
