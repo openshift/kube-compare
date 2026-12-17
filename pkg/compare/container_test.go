@@ -1778,12 +1778,8 @@ func TestGetRefFSFromContainer(t *testing.T) {
 		TmpDir:          tmpDir,
 		containerReferenceReader: func(_ context.Context, _, root string) (string, error) {
 			referenceDir := filepath.Join(root, "reference")
-			if err := os.MkdirAll(referenceDir, 0o755); err != nil {
-				return "", err
-			}
-			if err := os.WriteFile(filepath.Join(referenceDir, "marker"), []byte("container reference"), 0o600); err != nil {
-				return "", err
-			}
+			require.NoError(t, os.MkdirAll(referenceDir, 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(referenceDir, "marker"), []byte("container reference"), 0o600))
 			return referenceDir, nil
 		},
 	}
