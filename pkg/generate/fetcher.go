@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	yamlv3 "gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -313,16 +315,32 @@ func loadResourcesFromFile(ctx context.Context, path string) ([]*unstructured.Un
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("yaml decode %s: %w", path, err)
 		}
-		var raw map[string]any
-		if err := dec.Decode(&raw); err != nil {
+		var doc yamlv3.Node
+		if err := dec.Decode(&doc); err != nil {
 			if errors.Is(err, io.EOF) {
 				break
 			}
 			return nil, fmt.Errorf("yaml decode %s: %w", path, err)
 		}
+		if len(doc.Content) == 0 {
+			continue
+		}
+		preserveTimestampScalarText(&doc)
+		var raw map[string]any
+		if err := doc.Decode(&raw); err != nil {
+			return nil, fmt.Errorf("yaml decode %s: %w", path, err)
+		}
 		if raw == nil {
 			continue
 		}
+		// yaml.v3 decodes scalars into Go-native types (e.g. int), which
+		// apimachinery's unstructured.DeepCopy rejects ("cannot deep copy
+		// int"). Normalize the object tree to the types DeepCopyJSONValue
+		// accepts, preserving int64 for integers so captured objects match
+		// what the sigs.k8s.io/yaml path used elsewhere in kube-compare
+		// produces. This must run before List expansion below so that
+		// expanded items are normalized too.
+		raw = normalizeToJSONTypes(raw)
 		if raw["items"] != nil {
 			kindStr, _ := raw["kind"].(string)
 			if kindStr == "List" || strings.HasSuffix(kindStr, "List") {
@@ -353,4 +371,85 @@ func loadResourcesFromFile(ctx context.Context, path string) ([]*unstructured.Un
 		}
 	}
 	return result, nil
+}
+
+// preserveTimestampScalarText retags !!timestamp scalar nodes as !!str so
+// that decoding yields the scalar's original text as a string. Decoding
+// them as yaml.v3 timestamps would instead produce time.Time values,
+// which unstructured.DeepCopy rejects; reformatting those (e.g.
+// "2026-01-02" -> "2026-01-02T00:00:00Z") would also rewrite the field
+// value. Retaining the original text matches the sigs.k8s.io/yaml path
+// used elsewhere in kube-compare, whose decoder does the same for
+// timestamp scalars unmarshaled into interface{}.
+func preserveTimestampScalarText(node *yamlv3.Node) {
+	seen := map[*yamlv3.Node]struct{}{}
+	var walk func(*yamlv3.Node)
+	walk = func(n *yamlv3.Node) {
+		if n == nil {
+			return
+		}
+		if _, ok := seen[n]; ok {
+			return
+		}
+		seen[n] = struct{}{}
+		if n.Kind == yamlv3.ScalarNode && n.Tag == "!!timestamp" {
+			n.Tag = "!!str"
+		}
+		for _, child := range n.Content {
+			walk(child)
+		}
+		walk(n.Alias)
+	}
+	walk(node)
+}
+
+// normalizeToJSONTypes rewrites a yaml.v3-decoded document in place so the
+// object tree only contains types unstructured.DeepCopy accepts (string,
+// int64, float64, bool, nil, []any, map[string]any): yaml.v3 produces int
+// and int64 for integers, uint64 for integers above math.MaxInt64, and
+// map[any]any for nested mappings with non-string keys. Integers become
+// int64 — not float64 as a JSON round-trip would produce — to preserve
+// integer fidelity and match the sigs.k8s.io/yaml + unstructured path
+// used elsewhere in kube-compare. A uint64 that does not fit int64 falls
+// back to float64 (DeepCopy-legal, at the cost of precision); such values
+// do not occur in real CR specs.
+func normalizeToJSONTypes(raw map[string]any) map[string]any {
+	for key, value := range raw {
+		raw[key] = normalizeValue(value)
+	}
+	return raw
+}
+
+func normalizeValue(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		return normalizeToJSONTypes(value)
+	case map[any]any:
+		converted := make(map[string]any, len(value))
+		for key, item := range value {
+			converted[fmt.Sprint(normalizeValue(key))] = normalizeValue(item)
+		}
+		return converted
+	case []any:
+		for i, item := range value {
+			value[i] = normalizeValue(item)
+		}
+		return value
+	case int:
+		return int64(value)
+	case int64:
+		return value
+	case uint64:
+		if value <= math.MaxInt64 {
+			return int64(value)
+		}
+		return float64(value)
+	case time.Time:
+		// Timestamps are normally retained above as their original
+		// scalar text before decoding; convert any time.Time that
+		// still slips through so DeepCopy accepts it.
+		return value.Format(time.RFC3339Nano)
+	default:
+		return value
+	}
 }
